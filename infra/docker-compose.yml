@@ -1,0 +1,136 @@
+# Run from the repo root:  docker compose -f infra/docker-compose.yml up --build
+# Needs a .env at the repo root for the secrets (copy .env.example).
+#
+# Data lives in named volumes, never bind mounts: bind-mounting a Windows path as
+# Mongo's data directory is slow and produces lock errors. Every container has a memory
+# limit so a runaway Mongo cannot take the API down with it.
+
+name: queuecare
+
+# YAML merge keys are shallow, so services merge this map into their own environment
+# rather than inheriting it through *server.
+x-server-env: &server-env
+  NODE_ENV: production
+  MONGO_URL: mongodb://mongo:27017/queuecare
+  REDIS_URL: redis://redis:6379
+
+x-server: &server
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  image: queuecare-server:local
+  env_file: ../.env
+  depends_on:
+    mongo:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  init: true
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *server
+    command: ['node', 'dist/index.js']
+    environment:
+      <<: *server-env
+      # Keep V8's heap inside the container limit so Node collects garbage before the
+      # kernel OOM-kills it.
+      NODE_OPTIONS: --max-old-space-size=384
+    ports:
+      - '127.0.0.1:4000:4000'
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:4000/healthz']
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  worker:
+    <<: *server
+    command: ['node', 'dist/worker.js']
+    environment:
+      <<: *server-env
+      NODE_OPTIONS: --max-old-space-size=256
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  mongo:
+    image: mongo:7
+    # WiredTiger sizes its cache from host RAM by default, not from the container limit.
+    command: ['mongod', '--wiredTigerCacheSizeGB', '0.25']
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - '127.0.0.1:27017:27017'
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  redis:
+    image: redis:7-alpine
+    # BullMQ requires noeviction: an evicted key is a silently lost reminder job.
+    # appendonly keeps delayed T-24h/T-2h jobs across a restart.
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--maxmemory',
+        '192mb',
+        '--maxmemory-policy',
+        'noeviction',
+      ]
+    volumes:
+      - redis-data:/data
+    ports:
+      - '127.0.0.1:6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  caddy:
+    image: caddy:2-alpine
+    # Configured on the command line so no Caddyfile needs bind-mounting. Plain HTTP on
+    # :80 locally; the production site address and TLS arrive with deployment.
+    command: ['caddy', 'reverse-proxy', '--from', ':80', '--to', 'api:4000']
+    ports:
+      - '127.0.0.1:8080:80'
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+volumes:
+  mongo-data:
+  redis-data:
+  caddy-data:
+  caddy-config:
