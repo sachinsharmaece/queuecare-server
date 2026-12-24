@@ -16,8 +16,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "test": "node scripts/vitest.js run",
+    "test:watch": "node scripts/vitest.js",
     "generate:types": "tsx scripts/generate-types.ts",
     "prepare": "husky"
   },
