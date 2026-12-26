@@ -18,9 +18,12 @@ export type AppointmentStatus = z.infer<typeof appointmentStatusSchema>;
 // - scheduled → arrived: a patient who never answered the WhatsApp confirm still walks
 //   in, and the receptionist must not be forced through a fake "confirm" first.
 // - confirmed → cancelled: the T-2h reminder carries a Cancel button after the T-24h confirm.
-// - no_show → arrived: no-show is reversible by staff because misclassification
-//   corrupts the metric we sell on. The 24-hour window is a time rule, so the
-//   appointments service enforces it; this table only says the edge exists.
+// - no_show → arrived | scheduled: no-show is reversible by staff because misclassification
+//   corrupts the metric we sell on. `arrived` is for a patient who was there but never
+//   checked in; `scheduled` undoes the mark for one who is running late. The table holds
+//   no history, so a no-show that had been confirmed reverts to `scheduled`, not
+//   `confirmed`. The 24-hour window is a time rule, so the appointments service enforces
+//   it; this table only says the edges exist.
 export const APPOINTMENT_STATUS_TRANSITIONS = {
   scheduled: ['confirmed', 'arrived', 'cancelled', 'no_show'],
   confirmed: ['arrived', 'cancelled', 'no_show'],
@@ -28,7 +31,7 @@ export const APPOINTMENT_STATUS_TRANSITIONS = {
   in_progress: ['completed'],
   completed: [],
   cancelled: [],
-  no_show: ['arrived'],
+  no_show: ['arrived', 'scheduled'],
 } as const satisfies Record<AppointmentStatus, readonly AppointmentStatus[]>;
 
 // Workers re-read the appointment and abort on these (CLAUDE.md R04). no_show is terminal
